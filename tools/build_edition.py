@@ -26,7 +26,11 @@ from edition_ui import (money, bars, vstack, vgroup, vtrend, routes, figure, not
                         slug, short_cmte, period_mask, is_month, period_label)
 from build_descriptions import prettify, principal_recipients
 
-AS_OF = dt.date(2026, 8, 28)
+AS_OF = ui.AS_OF_DATE
+Y = config.ELECTION_YEAR
+GEN = config.GENERAL_ELECTION
+GEN_LABEL = f"General election, {GEN.day} {GEN:%b %Y}"
+LATER_LABEL = f"{Y + 2} and later cycles"
 NAME_DROP = {"JR","SR","II","III","IV","V","MR","MRS","MS","DR","SEN","REP","HON"}
 
 
@@ -59,10 +63,10 @@ def pgi_bucket(pgi, cid, meta, cal):
     p = str(pgi or "").strip().upper()
     st = elections.status(p, *meta.get(cid, ("", "", "")), as_of=AS_OF, cal=cal)
     yr = p[1:] if p[1:].isdigit() else ""
-    if yr and int(yr) > 2026:
-        return "2028 and 2030 cycles"
-    if p.startswith("G") and yr == "2026":
-        return "General election, 3 Nov 2026"
+    if yr and int(yr) > Y:
+        return LATER_LABEL
+    if p.startswith("G") and yr == str(Y):
+        return GEN_LABEL
     if st == "ahead":
         return "Nomination contests still to come"
     if st == "settled":
@@ -166,7 +170,7 @@ def build(channel, period):
     # ---- monthly designation split (send) ---------------------------------------
     def sbucket(p):
         p = str(p or "").strip().upper()
-        return {"P2026": 0, "G2026": 1, "P": 2}.get(p, 3)
+        return {f"P{Y}": 0, f"G{Y}": 1, "P": 2}.get(p, 3)
     s["sb"] = s["transaction_pgi"].map(sbucket)
     F["send_monthly"] = [(mo.strftime("%b %Y"),
                           [round(s[(s["mo"] == mo) & (s["sb"] == k)]["amount"].sum()) for k in range(4)])
@@ -175,7 +179,7 @@ def build(channel, period):
     # a plain ranking of the designations. The twelve-month trend still applies -- that
     # compares the period to its own history, which is the point of a monthly edition.
     F["send_designation"] = [(n, round(s[s["sb"] == k]["amount"].sum())) for k, n in
-                             ((0, "Primary 2026"), (1, "General 2026"),
+                             ((0, f"Primary {Y}"), (1, f"General {Y}"),
                               (2, "Undated (no election named)"),
                               (3, "Runoff, special, other cycles"))
                              if s[s["sb"] == k]["amount"].sum() > 0]
@@ -224,8 +228,8 @@ def build(channel, period):
                 ridx.loc[c, "CAND_OFFICE_DISTRICT"]) if c in ridx.index else ("", "", "")
             for c in r["cand_id"].unique()}
     r["b"] = [pgi_bucket(p, c, meta, cal) for p, c in zip(r["transaction_pgi"], r["cand_id"])]
-    order = ["Nomination contests already held", "General election, 3 Nov 2026",
-             "Earlier cycles and undated", "2028 and 2030 cycles",
+    order = ["Nomination contests already held", GEN_LABEL,
+             "Earlier cycles and undated", LATER_LABEL,
              "Nomination contests still to come"]
     g = r.groupby("b")["amount"].sum()
     F["buckets"] = [(k, round(g.get(k, 0))) for k in order if g.get(k, 0)]
@@ -282,6 +286,13 @@ def build(channel, period):
 
     F["sources_send"], F["sources_recv"] = _sources("send"), _sources("recv")
 
+    # ---- report types and disclosure lag ----------------------------------------
+    raw = pd.concat([data["oth"][["SUB_ID", "RPT_TP", "FILING_DT", "TRANSACTION_DT"]],
+                     data["pas2"][["SUB_ID", "RPT_TP", "TRANSACTION_DT"]].assign(FILING_DT="")])
+    raw = raw.drop_duplicates("SUB_ID").set_index("SUB_ID")
+    F["method_send"] = method_figures(s, raw, period)
+    F["method_recv"] = method_figures(r, raw, period)
+
     # ---- coverage & redundancy ---------------------------------------------------
     pas2 = data["pas2"].copy()
     pas2["amt"] = pd.to_numeric(pas2["TRANSACTION_AMT"], errors="coerce")
@@ -298,10 +309,66 @@ def build(channel, period):
     return F
 
 
+def method_figures(rows, raw, period):
+    """RPT_NOTE and LAG sentences for the methodology, from the edition's own rows.
+
+    Report types: 30* are filed after an election, 12* twelve days before one. FILING_DT
+    is only in the committee-to-committee file, but most candidate rows appear there too.
+    """
+    QL = period_label(period)
+    rpt = rows["sub_id"].astype(str).map(raw["RPT_TP"]).fillna("")
+    amt = rows["amount"].clip(lower=0)
+    total = amt.sum()
+    post, pre = amt[rpt.str.startswith("30")].sum(), amt[rpt.str.startswith("12")].sum()
+    def pct(v):
+        share = 100 * v / total if total else 0
+        return "under 1%" if 0 < share < 1 else f"{round(share)}%"
+    if post == 0:
+        note = f"No money in {QL} arrived on a post-general or post-primary report."
+    else:
+        note = (f"{pct(post)} of the money in {QL} arrived on a post-general or post-primary "
+                f"report, filed after the vote.")
+    note += (f" {pct(pre).capitalize()} came on pre-election reports, due twelve days <em>before</em> the "
+             f"vote, and the rest on routine periodic filings.")
+
+    filed = pd.to_datetime(rows["sub_id"].astype(str).map(raw["FILING_DT"]), errors="coerce")
+    lag = (filed - pd.to_datetime(rows["transaction_dt"])).dt.days.dropna()
+    lag = lag[lag >= 0]
+    if lag.empty:
+        lag_text = "The disclosure lag cannot be measured for this edition: no row carries a filing date."
+    else:
+        lag_text = (f"Disclosure lags the transaction by a median of {round(lag.median())} days, "
+                    f"{round(lag.quantile(0.9))} at the 90th percentile, and a periodic edition "
+                    f"adds more.")
+    return {"RPT_NOTE": note, "LAG": lag_text}
+
+
+def split_states(cal):
+    """States whose primaries fall on more than one date, from the primary calendar."""
+    dated = cal[cal["primary_date"].notna()]
+    multi = dated.groupby("state")["primary_date"].nunique()
+    states = sorted(multi[multi > 1].index)
+    if not states:
+        return ""
+    names = " and ".join([", ".join(states[:-1]), states[-1]]) if len(states) > 1 else states[0]
+    verb = "hold" if len(states) > 1 else "holds"
+    return (f" {names} {verb} primaries on more than one date, split by district or office, "
+            f"so a state lookup is not enough.")
+
+
 def render(F, ui_send, ui_recv):
     """Both editions as HTML. Every figure comes from F; nothing is typed twice."""
     Q, CH = F["period"], F["channel"]
     QL = period_label(Q)
+    GEN_NOTE = (
+        f"""<div class="ctx-item"><h3>General-election money is the part that is still live</h3>
+<p>Money designated for the {GEN.day} {GEN:%B} general is committed to a race that has not been held;
+money designated for a nomination contest mostly is not. Section B separates them.</p></div>"""
+        if AS_OF <= GEN else
+        f"""<div class="ctx-item"><h3>The {Y} general election has been held</h3>
+<p>Money designated for the {GEN.day} {GEN:%B} general went to a race that is now decided.
+Section B separates it from nomination money.</p></div>""")
+    METHOD_CAL = {"CAL_YEAR": Y, "SPLITS": split_states(elections.load())}
     MONTHLY = is_month(Q)
     # "this quarter" on a monthly edition reads as a copy-paste error, so the noun is
     # carried in a variable rather than written into thirty sentences.
@@ -321,7 +388,7 @@ def render(F, ui_send, ui_recv):
         if MONTHLY else
         figure("Monthly contributions by election designation", vstack(
             F["send_monthly"],
-            ["Primary 2026", "General 2026", "Undated (no election named)",
+            [f"Primary {Y}", f"General {Y}", "Undated (no election named)",
              "Runoff, special, other cycles"],
             [ui.PRIMARY, ui.GENERAL, ui.UNDATED, ui.OTHER],
             (F["send_monthly"][-1][0],), normalize=True)))
@@ -351,9 +418,7 @@ committee to committee without naming one.</p></div>
 <p>{money(F['attached'])} went to candidates and {money(F['unattached'])} did not, moving between
 committees before the races it will be spent on were chosen. Section C is about that second
 part.</p></div>
-<div class="ctx-item"><h3>General-election money is the part that is still live</h3>
-<p>Money designated for the 3 November general is committed to a race that has not been held;
-money designated for a nomination contest mostly is not. Section B separates them.</p></div></div>
+{GEN_NOTE}</div>
 
 <h1>Section A: Largest Senders</h1>
 <p>This section ranks the {CH} committees that gave the most in {QL}, alongside the recipient each
@@ -411,7 +476,7 @@ expenditure is spent about a candidate who never receives it and cannot coordina
 {figure(f"{QL} by flow type", bars(F["send_flow"], ui.PRIMARY))}
 
 <h2>Methodology</h2>
-{METHOD_SEND.format(CH=CH, QL=QL, AS_OF=ui.AS_OF)}
+{METHOD_SEND.format(CH=CH, QL=QL, AS_OF=ui.AS_OF, **METHOD_CAL, **F["method_send"])}
 
 {ui.sources_list(F["sources_send"])}
 """)
@@ -430,7 +495,7 @@ seats.</p>
 supporting the member. The rest was spent against them, or was a campaign repaying a loan to its own
 candidate &mdash; neither is industry backing, and both are separated out here.</p></div>
 <div class="ctx-item"><h3>{fwd_pct} of the {PER} is aimed at races not yet run</h3>
-<p>{money(F['forward'])} is designated for the 3 November general or for the 2028 and 2030 cycles,
+<p>{money(F['forward'])} is designated for the {GEN.day} {GEN:%B} general or for the {Y + 2} and later cycles,
 or for a nomination contest that had not been held when this went out. That is the part of the
 edition with predictive content.</p></div>
 <div class="ctx-item"><h3>{F['members']} members hold a seat this channel covers</h3>
@@ -457,7 +522,7 @@ race for their seat can be read together; Section D does this for every seat the
   "<p>No contender in these seats moved enough money this quarter to report.</p>")}
 
 <h1>Section B: What This Money Is Aimed At</h1>
-<p>Every contribution names the election it is for, and the FEC publishes the date of every 2026
+<p>Every contribution names the election it is for, and the FEC publishes the date of every {Y}
 primary. Together those settle which money describes a decided race and which is a position on one
 still to come: <strong>{money(F['forward'])} of {QL}'s {money(F['recv_total'])} &mdash;
 {fwd_pct} &mdash; is aimed at elections that have not been held</strong>.</p>
@@ -494,7 +559,8 @@ the same seats.</p>
 {ui_recv['pairs_html']}</div>
 
 <h2>Methodology</h2>
-{METHOD_RECV.format(CH=CH, QL=QL, AS_OF=ui.AS_OF, ALL=money(F['all_cand_money']),
+{METHOD_RECV.format(CH=CH, QL=QL, AS_OF=ui.AS_OF, **METHOD_CAL, **F["method_recv"],
+                    ALL=money(F['all_cand_money']),
                     SHARED=f"{F['shared']:,}", SR=F['shared_r'], SS=F['shared_s'])}
 
 {ui.sources_list(F["sources_recv"])}
@@ -504,15 +570,11 @@ the same seats.</p>
 
 METHOD_COMMON = """<p><strong>Designation.</strong> Every row names the election it was given for
 (FEC <code>TRANSACTION_PGI</code>), which is a statement of intent rather than a date we inferred.
-Where a recipient is a candidate we resolve that against the FEC's published 2026 primary calendar
-using their state, office and district, judged as at <strong>{AS_OF}</strong> &mdash; the date this edition is read, not the end of the period it covers. Alabama splits its districts between May and
-August and Louisiana holds its House primaries on 3 November, so both need more than a state lookup.
-Source: FEC, <em>2026 Congressional Primary Dates</em>, data as at 18 May 2026.</p>
+Where a recipient is a candidate we resolve that against the FEC's published {CAL_YEAR} primary calendar
+using their state, office and district, judged as at <strong>{AS_OF}</strong> &mdash; the date this edition is read, not the end of the period it covers.{SPLITS}</p>
 <p><strong>None of this is filed after the fact.</strong> We check the report each row was disclosed
-on (<code>RPT_TP</code>). No money in {QL} arrived on a post-general or post-primary report; the bulk came
-on pre-primary reports, due twelve days <em>before</em> the vote, and the rest on routine periodic filings.</p>
-<p><strong>How current this is.</strong> Disclosure lags the transaction by a median of 32 days, 63
-at the 90th percentile, and a periodic edition adds more. Treat this as positioning intelligence
+on (<code>RPT_TP</code>). {RPT_NOTE}</p>
+<p><strong>How current this is.</strong> {LAG} Treat this as positioning intelligence
 rather than a live feed.</p>"""
 
 METHOD_SEND = """<p>Every figure starts from the <strong>transaction amount</strong> of each
@@ -521,8 +583,9 @@ committee-to-committee transfers and committee-to-candidate contributions &mdash
 overlap, since the same transaction appears in both and both parties to a transfer file it
 separately.</p>
 <p><strong>How a channel is assigned.</strong> A sending committee carries a CRP industry code, and
-that code maps to this channel. The scope is deliberately limited to senders we can classify: a
-committee with no catcode contributes nothing to these totals rather than being guessed at.</p>
+that code maps to this channel. A committee with no usable code is classified from its name and FEC
+details by a language model, and counts only where that classification is of medium or high
+confidence; CRP's own code always takes precedence.</p>
 """ + METHOD_COMMON
 
 METHOD_RECV = """<p>Every figure starts from the same FEC transaction amounts as the send edition,

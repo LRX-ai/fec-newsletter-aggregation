@@ -27,5 +27,7 @@ select
     cycle
 from usa.fec_pac_to_cand_current
 -- TRANSACTION_DT is MMDDYYYY text, so compare it as YYYYMMDD. The window comes from
--- config.QUARTER_START / QUARTER_END.
-where right("TRANSACTION_DT", 4) || left("TRANSACTION_DT", 4) between '{window_start}' and '{window_end}'
+-- config.QUARTER_START / QUARTER_END. Rows with a missing or malformed date are kept so
+-- the coverage ledger reports them.
+where (coalesce("TRANSACTION_DT", '') !~ '^[0-9]{8}$'
+       or right("TRANSACTION_DT", 4) || left("TRANSACTION_DT", 4) between '{window_start}' and '{window_end}')

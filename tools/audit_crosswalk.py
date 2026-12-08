@@ -130,7 +130,7 @@ def money_by_code(quarter: str) -> tuple[dict, dict]:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--quarter", default="2026Q2")
+    ap.add_argument("--quarter", default=str(pd.Period(config.DEFAULT_PERIOD, freq="Q")))
     ap.add_argument("--channel", help="restrict the report to one channel")
     ap.add_argument("--min-money", type=float, default=0)
     ap.add_argument("--csv", type=Path, help="also write the findings to this path")

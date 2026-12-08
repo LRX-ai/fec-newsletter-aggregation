@@ -23,4 +23,5 @@ select
     cycle
 from usa.fec_pac_to_pac
 where "TRANSACTION_TP" <> '15J'
-  and right("TRANSACTION_DT", 4) || left("TRANSACTION_DT", 4) between '{window_start}' and '{window_end}'
+  and (coalesce("TRANSACTION_DT", '') !~ '^[0-9]{8}$'
+       or right("TRANSACTION_DT", 4) || left("TRANSACTION_DT", 4) between '{window_start}' and '{window_end}')

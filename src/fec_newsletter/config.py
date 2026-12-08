@@ -156,6 +156,12 @@ CONFIDENCE_ORDER = {"low": 0, "medium": 1, "high": 2}
 QUARTER_START = "2025Q1"
 QUARTER_END = "2026Q2"
 
+# --- Election cycle -------------------------------------------------------------------
+# Update all three together for a new cycle.
+ELECTION_YEAR = 2026
+GENERAL_ELECTION = _dt.date(2026, 11, 3)
+PRIMARY_CALENDAR = REPO_ROOT / "fec_primary_calendar_2026.csv"
+
 # --- Default build period -------------------------------------------------------------
 # Monthly is the default build mode: an edition is read monthly, and a quarter is three
 # months of hindsight by the time it closes. A tool given no --period builds this one.

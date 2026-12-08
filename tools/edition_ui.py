@@ -11,17 +11,19 @@ strips <script> and email clients never run JS: stripped of its script an editio
 degrades to a long sorted table rather than to nothing.
 """
 from __future__ import annotations
-import html, json, pathlib, re, sys
+import datetime as dt, html, json, pathlib, re, sys
 
 import pandas as pd
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "tools"))
+sys.path.insert(0, str(REPO / "tools")); sys.path.insert(0, str(REPO / "src"))
+from fec_newsletter import config  # noqa: E402
 from build_descriptions import prettify  # noqa: E402  (shared name-casing rules)
 from periods import PERIOD_RE, period_mask, is_month, period_label  # noqa: E402,F401
 
-QUARTER = "2026 Q2"
-AS_OF = "28 August 2026"   # the date an edition is read; settles which primaries have run
+# The date an edition is read; settles which primaries have run.
+AS_OF_DATE = dt.date.today()
+AS_OF = f"{AS_OF_DATE.day} {AS_OF_DATE:%B %Y}"
 
 # The validated categorical pair. NOT the house navy/green, which fails the
 # normal-vision separation floor (dE 13.9, needs >= 15) -- readers could not tell
@@ -255,6 +257,15 @@ def vgroup(rows, series, colors, share_label=None):
             + _legend(series, colors, tail))
 
 
+def _tick_start(rows):
+    first = next((lab for lab, _, avg in rows if avg is not None), None)
+    if first is None:
+        return " &nbsp;&mdash;&nbsp; the average needs twelve months of data, so no tick is drawn yet."
+    if first == rows[0][0]:
+        return ""
+    return f" &nbsp;&mdash;&nbsp; the average needs twelve months of data, so the tick begins in {first}."
+
+
 def vtrend(rows, color=PRIMARY, mark=GENERAL, label_every=(), average=True):
     """Monthly columns, optionally carrying a tick at their own trailing 12-month average.
 
@@ -294,8 +305,7 @@ def vtrend(rows, color=PRIMARY, mark=GENERAL, label_every=(), average=True):
     return (f'<table style="width:100%;border-collapse:collapse;table-layout:fixed;">'
             f'<tr>{plot}</tr><tr>{val}</tr><tr>{_xaxis(months, years)}</tr></table>'
             + (_legend(["month", "trailing 12-month average"], [color, mark],
-                        " &nbsp;&mdash;&nbsp; the average needs twelve prior months, so the tick "
-                        "begins in Dec 2025.") if average else ""))
+                        _tick_start(rows)) if average else ""))
 
 
 def routes(headers, rows):
@@ -425,7 +435,7 @@ def _short(name, n=46):
     return name if len(name) <= n else name[:n - 1].rstrip(" ,.-") + "\u2026"
 
 
-def recipient_dashboard(channel="Finance & Insurance", period="2026Q2"):
+def recipient_dashboard(channel="Finance & Insurance", period=config.DEFAULT_PERIOD):
     """Every recipient in the quarter as one table, rendered server-side.
 
     The rows are static HTML so the table survives an email client with no
@@ -566,7 +576,7 @@ def _unit_short(label):
     return label
 
 
-def roster_dashboard(channel="Finance & Insurance", period="2026Q2"):
+def roster_dashboard(channel="Finance & Insurance", period=config.DEFAULT_PERIOD):
     """The senior members of every committee this channel covers, and who funds them.
 
     Ranked by the committee's own seniority order rather than by money, because the
@@ -675,7 +685,7 @@ def roster_dashboard(channel="Finance & Insurance", period="2026Q2"):
     return controls + table + legend + _table_js("c", group="code"), d, uniq_total, chairs
 
 
-def challenger_dashboard(channel="Finance & Insurance", period="2026Q2"):
+def challenger_dashboard(channel="Finance & Insurance", period=config.DEFAULT_PERIOD):
     """Finance incumbents paired against the money funding the people contesting their seats.
 
     The other side of every race the channel touches. Attribution runs through a committee

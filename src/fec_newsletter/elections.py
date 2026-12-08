@@ -1,4 +1,4 @@
-"""The 2026 federal primary calendar, and what it lets us say about a contribution.
+"""The federal primary calendar (config.PRIMARY_CALENDAR), and what it lets us say about a contribution.
 
 An election designation (FEC `TRANSACTION_PGI`) says which election money was given
 for. On its own that separates a general-election contribution -- 3 November 2026,
@@ -26,8 +26,7 @@ import pandas as pd
 
 from . import config
 
-CALENDAR = config.REPO_ROOT / "fec_primary_calendar_2026.csv"
-GENERAL_2026 = dt.date(2026, 11, 3)
+CALENDAR = config.PRIMARY_CALENDAR
 
 
 def load() -> pd.DataFrame:
@@ -83,12 +82,12 @@ def status(pgi: str, state: str, office: str = "", district: str = "",
     if not year.isdigit():
         return "undated"
     year = int(year)
-    if year > 2026:
+    if year > config.ELECTION_YEAR:
         return "ahead"
-    if year < 2026:
+    if year < config.ELECTION_YEAR:
         return "other-cycle"
     if letter == "G":
-        return "settled" if as_of > GENERAL_2026 else "ahead"
+        return "settled" if as_of > config.GENERAL_ELECTION else "ahead"
     d = primary_date(cal, state, office, district)
     if d is None:
         return "undated"
