@@ -22,7 +22,7 @@ from fec_newsletter import config, enrich, extract  # noqa: E402
 def crosswalk():
     path = config.CACHE_DIR / "crosswalk.csv"
     if not path.exists():
-        pytest.skip("no cached crosswalk; run `python run_send.py` first")
+        pytest.skip("no cached crosswalk; run `python run_extract.py` first")
     return extract.load({"crosswalk": path})["crosswalk"]
 
 

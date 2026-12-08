@@ -72,7 +72,7 @@ def main() -> int:
     cov = common.Coverage()
     t = sources.dedupe(pd.concat([sources.from_oth(data["oth"], cov),
                                   sources.from_pas2(data["pas2"], cov)], ignore_index=True), cov)
-    t = common.add_quarter(t, cov, config.SEND_QUARTER_START, config.SEND_QUARTER_END)
+    t = common.add_quarter(t, cov, config.QUARTER_START, config.QUARTER_END)
     t["cand"] = t["recip_cand_id"].fillna(t["recip_id"])
     q = t[period_mask(t, args.period)
           & (~t["flow_type"].isin(["loan", "loan_repayment"]))]

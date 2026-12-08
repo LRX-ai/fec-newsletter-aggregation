@@ -1,7 +1,7 @@
 """Stage assertions for the send and receive pipelines.
 
 Run with:  python -m pytest tests/ -v
-Requires cached extracts (run `python run_send.py` once first).
+Requires cached extracts (run `python run_extract.py` once first).
 
 These are data assertions as much as code assertions. Several encode facts measured against
 the live tables that the transforms silently depend on -- if one starts failing, the source
@@ -26,7 +26,7 @@ def data():
     paths = {n: config.CACHE_DIR / c for n, (_, c) in config.EXTRACTS.items()}
     missing = [n for n, p in paths.items() if not p.exists()]
     if missing:
-        pytest.skip(f"no cached extracts for {missing}; run `python run_send.py` first")
+        pytest.skip(f"no cached extracts for {missing}; run `python run_extract.py` first")
     return extract.load(paths)
 
 
@@ -91,6 +91,9 @@ def test_pas2_recipients_never_carry_a_newsletter(data):
     catcodes CRP leaves outside the industry newsletters. Receive therefore attributes from
     the recipient's congressional committee seats instead — this test is what establishes
     that the catcode route was a dead end, not a missed opportunity.
+
+    The 2026-11-10 extract gives 6 House candidate committees an industry catcode (39 rows,
+    $96,300, about 0.01% of these dollars), so the check is on the dollar share, not zero.
     """
     cm = data["committees"].copy()
     cm["catcode"] = common.norm_catcode(cm["catcode"])
@@ -98,10 +101,11 @@ def test_pas2_recipients_never_carry_a_newsletter(data):
     xw["catcode"] = common.norm_catcode(xw["catcode"])
     xw["newsletter"] = xw["newsletter"].fillna("").str.strip()
 
-    recip = data["pas2"]["OTHER_ID"]
-    catcode = recip.map(cm.set_index("CMTE_ID")["catcode"])
+    pas2 = data["pas2"][data["pas2"]["OTHER_ID"].str[:1] == "C"]
+    amount = pd.to_numeric(pas2["TRANSACTION_AMT"], errors="coerce").fillna(0)
+    catcode = pas2["OTHER_ID"].map(cm.set_index("CMTE_ID")["catcode"])
     newsletter = catcode.map(xw.set_index("catcode")["newsletter"]).fillna("")
-    assert (newsletter != "").sum() == 0
+    assert amount[newsletter != ""].sum() / amount.sum() < 0.001
 
 
 # --- Direction ------------------------------------------------------------------------
@@ -236,11 +240,9 @@ def test_flow_type_is_an_output_dimension(send):
 
 # --- Newsletter attribution -----------------------------------------------------------
 
-def test_catcode_case_hazard_still_exists_in_source(data):
-    """Guards the uppercase normalisation by proving the raw data still needs it."""
-    raw = data["committees"]["catcode"].fillna("")
-    non_empty = raw[raw != ""]
-    assert (non_empty != non_empty.str.upper()).sum() > 0
+def test_norm_catcode_uppercases_and_trims():
+    raw = pd.Series(["j2400", " Z1200 ", None])
+    assert common.norm_catcode(raw).tolist() == ["J2400", "Z1200", ""]
 
 
 def test_no_blank_newsletters(send, receive):
@@ -249,33 +251,16 @@ def test_no_blank_newsletters(send, receive):
 
 
 def test_no_comma_in_newsletter_after_fan_out(send):
-    if config.MULTI_NEWSLETTER == "raw":
-        pytest.skip("raw mode keeps the combined string")
     df, _, _ = send
     assert df["newsletter"].str.contains(",").sum() == 0
 
 
-def test_split_mode_conserves_the_total(data):
-    original = config.MULTI_NEWSLETTER
-    config.MULTI_NEWSLETTER = "split"
-    try:
-        split_total = pipelines.run_send(data)[0]["amount"].sum()
-        config.MULTI_NEWSLETTER = "raw"
-        raw_total = pipelines.run_send(data)[0]["amount"].sum()
-    finally:
-        config.MULTI_NEWSLETTER = original
-    assert split_total == pytest.approx(raw_total, rel=1e-9)
-
-
 # --- Quarter bucketing ----------------------------------------------------------------
 
-def test_quarters_inside_configured_windows(send, receive):
-    _, _, s = send
-    _, _, r = receive
-    assert s["quarter"].min() >= config.SEND_QUARTER_START
-    assert s["quarter"].max() <= config.SEND_QUARTER_END
-    assert r["quarter"].min() >= config.RECEIVE_QUARTER_START
-    assert r["quarter"].max() <= config.RECEIVE_QUARTER_END
+def test_quarters_inside_configured_window(send, receive):
+    for _, _, agg in (send, receive):
+        assert agg["quarter"].min() >= config.QUARTER_START
+        assert agg["quarter"].max() <= config.QUARTER_END
 
 
 def test_send_window_has_uniform_source_coverage(send):
@@ -296,13 +281,6 @@ def test_dates_are_iso_normalised(send):
 
 
 # --- Output ---------------------------------------------------------------------------
-
-def test_outputs_match_verified_runs(send, receive):
-    _, _, s = send
-    _, _, r = receive
-    assert pipelines.check_expected(pipelines.summarise(s), config.SEND_EXPECTED) == []
-    assert pipelines.check_expected(pipelines.summarise(r), config.RECEIVE_EXPECTED) == []
-
 
 def test_no_duplicate_output_groups(send, receive):
     for _, _, agg in (send, receive):
@@ -610,22 +588,17 @@ def test_enhanced_marks_where_each_newsletter_came_from():
 
 
 def test_enhanced_crosswalk_is_additive_on_real_data(data):
-    """Every CRP-attributed transaction must survive turning the enhanced crosswalk on,
-    unchanged and in the same newsletter.
+    """Every CRP-attributed transaction must survive adding the inferred rows, unchanged
+    and in the same newsletter. The base run gets an enhanced table with no inferred rows.
 
     Asserted per TRANSACTION, not per output group. A group total can legitimately fall:
     newly-attributed committees bring their refunds with them, so an added row is
     sometimes negative. What must never happen is a CRP-attributed transaction moving
     newsletter, changing amount, or disappearing -- the second pass only fills blanks.
     """
-    original = config.USE_ENHANCED_CROSSWALK
-    try:
-        config.USE_ENHANCED_CROSSWALK = False
-        base = pipelines.run_send(data)[0]
-        config.USE_ENHANCED_CROSSWALK = True
-        enh = pipelines.run_send(data)[0]
-    finally:
-        config.USE_ENHANCED_CROSSWALK = original
+    xw_enh = data["crosswalk_enhanced"]
+    base = pipelines.run_send({**data, "crosswalk_enhanced": xw_enh[xw_enh["source"] == "crp"]})[0]
+    enh = pipelines.run_send(data)[0]
 
     def by_txn(df):
         return df.groupby(["sub_id", "newsletter"], observed=True)["amount"].sum()

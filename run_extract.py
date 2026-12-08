@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Money RECEIVED by each newsletter's industry, per quarter, broken down by sender.
+"""Pull the extracts and print the send and receive coverage ledgers.
 
-    python run_receive.py              # use cached extracts if present
-    python run_receive.py --refresh    # re-pull from Postgres first
+    python run_extract.py              # use cached extracts if present
+    python run_extract.py --refresh    # re-pull from Postgres first
 
-Newsletter comes from the RECEIVING committee's catcode. Source is usa.fec_pac_to_pac only:
-PAS2 recipients are candidates, and candidates carry no catcode.
+Send: newsletter from the SENDING committee's catcode (CRP crosswalk, then the enhanced
+crosswalk). Sources are usa.fec_pac_to_cand_current and usa.fec_pac_to_pac, deduped on SUB_ID.
+
+Receive: newsletter from the recipient candidate's congressional committee seats.
 """
 
 from __future__ import annotations
@@ -20,22 +22,7 @@ from fec_newsletter import config, congress, extract, pipelines  # noqa: E402
 from fec_newsletter.reporting import report  # noqa: E402
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--refresh", action="store_true", help="re-pull extracts from Postgres")
-    ap.add_argument("--parquet", action="store_true", help="also write Parquet output")
-    ap.add_argument("--out", type=Path, default=config.OUT_DIR, help="output directory")
-    args = ap.parse_args()
-
-    print("== Extract ==")
-    paths = extract.extract_all(refresh=args.refresh, extracts=config.RECEIVE_EXTRACTS)
-    data = extract.load(paths)
-    print(f"  OTH  {len(data['oth']):,} rows")
-
-    print("\n== Transform ==")
-    df, cov = pipelines.run_receive(data)
-    agg = pipelines.aggregate(df)
-
+def receive_notes(cov, data) -> list[str]:
     # The coverage limit is structural, not a bug, and it is large — surface it every run
     # rather than letting a reader assume the total is all candidate money.
     ledger = cov.to_frame().set_index("stage")
@@ -45,7 +32,7 @@ def main() -> int:
         congress.candidate_newsletter_weights(data["legislators"], data["membership"]),
         data["legislators"], data["membership"],
     )
-    notes = [
+    return [
         "[warn] INCUMBENTS ONLY. Attribution is by congressional committee seat, so only\n"
         "  sitting members can be attributed. Challengers, open-seat candidates and\n"
         "  defeated incumbents sit on no committee and are dropped:\n"
@@ -61,20 +48,38 @@ def main() -> int:
         "  within a committee's newsletters — so totals ARE additive across newsletters.",
     ]
 
-    return report(
-        name="receive",
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--refresh", action="store_true", help="re-pull extracts from Postgres")
+    args = ap.parse_args()
+
+    print("== Extract ==")
+    paths = extract.extract_all(refresh=args.refresh, extracts=config.EXTRACTS)
+    data = extract.load(paths)
+    print(f"  OTH  {len(data['oth']):,} rows   PAS2 {len(data['pas2']):,} rows")
+
+    print("\n== Send ==")
+    df, cov = pipelines.run_send(data)
+    send_code = report(
         df=df,
-        agg=agg,
+        agg=pipelines.aggregate(df),
         coverage=cov.to_frame(),
-        expected=config.RECEIVE_EXPECTED,
-        out_dir=args.out,
-        stem="receive_quarterly",
-        counterparty_label="sender",
-        parquet=args.parquet,
-        show_sources=False,
-        multi_newsletter_applies=False,   # receive splits evenly; totals are additive
-        extra_notes=notes,
+        counterparty_label="recipient",
+        show_sources=True,
     )
+
+    print("\n== Receive ==")
+    df, cov = pipelines.run_receive(data)
+    receive_code = report(
+        df=df,
+        agg=pipelines.aggregate(df),
+        coverage=cov.to_frame(),
+        counterparty_label="sender",
+        multi_newsletter_applies=False,   # receive splits evenly; totals are additive
+        extra_notes=receive_notes(cov, data),
+    )
+    return max(send_code, receive_code)
 
 
 if __name__ == "__main__":

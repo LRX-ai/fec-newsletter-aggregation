@@ -65,11 +65,14 @@ def extract_all(
             print(f"cache hit for all {len(paths)} extracts (use --refresh to re-pull)")
         return paths
 
+    window_start = pd.Period(config.QUARTER_START, freq="Q").start_time.strftime("%Y%m%d")
+    window_end = pd.Period(config.QUARTER_END, freq="Q").end_time.strftime("%Y%m%d")
     conn = connect()
     try:
         for name in needed:
             sql_file, _ = extracts[name]
             sql = (config.SQL_DIR / sql_file).read_text()
+            sql = sql.replace("{window_start}", window_start).replace("{window_end}", window_end)
             if verbose:
                 print(f"  extracting {name} ...", end="", flush=True)
             _copy_to_csv(conn, sql, paths[name])

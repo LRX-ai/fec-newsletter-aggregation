@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Build enhanced_crp_l_crosswalk.csv — LLM coverage for committees CRP's crosswalk misses.
+"""Builds enhanced_crp_l_crosswalk.csv from the usa.crp_l_crosswalk table in Postgres using LLM guesses. 
+The crp_l_crosswalk table has not been updated since it was first downloaded from OpenSecrets, so new committees that have been created/become active may be unclassified.
+For each unmapped committee (empty catcode and not in enhanced_crp_l_crosswalk.csv), the LLM guesses relevant newsletters (can be zero) from its committee name, recording industry, sector, confidence, and reasoning.
+Catcode is skipped as it is an OpenSecrets label and treated as a source of truth, which can not be determined by an LLM. 
 
     python run_enrich.py --dry-run     # candidates + one sample prompt, no API calls
     python run_enrich.py --limit 50    # classify 50 committees (cheap smoke test)
@@ -8,8 +11,7 @@
 Needs AZURE_OPENAI_ENDPOINT and AZURE_OPENAI_KEY in .env (alongside the Postgres
 credentials); AZURE_OPENAI_DEPLOYMENT_CHAT and AZURE_OPENAI_API_VERSION are optional.
 
-Only committees that actually move money in the pipelines are classified — the other
-~62,000 never carry a dollar, so paying to classify them would buy nothing.
+We only classify committees that are recorded to move money in the FEC tables to eliminate unnecessary AZURE_OPENAI calls.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ def gather_candidates() -> tuple[pd.DataFrame, pd.DataFrame]:
     paths = {n: config.CACHE_DIR / c for n, (_, c) in config.EXTRACTS.items()}
     missing = [n for n, p in paths.items() if not p.exists()]
     if missing:
-        raise SystemExit(f"missing cached extracts for {missing}; run `python run_send.py` first")
+        raise SystemExit(f"missing cached extracts for {missing}; run `python run_extract.py` first")
     data = extract.load(paths)
 
     cov = common.Coverage()

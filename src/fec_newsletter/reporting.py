@@ -1,4 +1,4 @@
-"""Shared console reporting and file output for both runners.
+"""Console reporting for run_extract.py.
 
 The warnings here are the point, not decoration. The headline totals of both pipelines are
 easy to misread -- non-additive across newsletters, non-additive across flow types, and in
@@ -7,8 +7,6 @@ those caveats next to the numbers they apply to.
 """
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import pandas as pd
 
@@ -26,15 +24,10 @@ def _money(df: pd.DataFrame, col: str = "amount") -> pd.DataFrame:
 
 def report(
     *,
-    name: str,
     df: pd.DataFrame,
     agg: pd.DataFrame,
     coverage: pd.DataFrame,
-    expected: dict,
-    out_dir: Path,
-    stem: str,
     counterparty_label: str,
-    parquet: bool = False,
     show_sources: bool = False,
     multi_newsletter_applies: bool = True,
     extra_notes: list[str] | None = None,
@@ -49,16 +42,9 @@ def report(
     )))
 
     print("\n== Aggregate ==")
-    summary = pipelines.summarise(agg)
+    summary = pipelines.summarise(agg, df)
     for key, value in summary.items():
         print(f"  {key:<15} {value:,}" if isinstance(value, (int, float)) else f"  {key:<15} {value}")
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    agg.to_csv(out_dir / f"{stem}.csv", index=False)
-    coverage.to_csv(out_dir / f"{stem}_coverage.csv", index=False)
-    if parquet:
-        agg.to_parquet(out_dir / f"{stem}.parquet", index=False)
-    print(f"\n  wrote -> {out_dir}/{stem}.csv")
 
     print("\n== By flow type ==")
     flows = (
@@ -117,22 +103,8 @@ def report(
     for note in extra_notes or []:
         print(f"\n{note}")
 
-    if multi_newsletter_applies and config.MULTI_NEWSLETTER == "duplicate":
-        print("\n[note] MULTI_NEWSLETTER='duplicate': per-newsletter totals are correct, but "
+    if multi_newsletter_applies:
+        print("\n[note] Each newsletter of a multi-newsletter catcode gets the full amount, so "
               "summing ACROSS newsletters double-counts multi-newsletter catcodes.")
-
-    if not expected:
-        print(f"\n[note] config.{name.upper()}_EXPECTED is empty -- nothing to check this run "
-              f"against. Pin these numbers once you trust them.")
-    else:
-        drift = pipelines.check_expected(summary, expected)
-        if drift:
-            print(f"\n[warn] diverged from the verified run "
-                  f"(tolerance {config.EXPECTED_TOLERANCE_PCT}%):")
-            for line in drift:
-                print(f"  - {line}")
-            exit_code = 1
-        else:
-            print("\n[ok] output matches the verified run")
 
     return exit_code

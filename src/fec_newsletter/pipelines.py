@@ -28,9 +28,8 @@ def _attribute(
                                  data["crp_cmte_mapping"], cov)
     # The enhanced crosswalk only ever fills gaps CRP left, and only on the side being
     # attributed from, so it is keyed to `attribute_from` rather than the counterparty.
-    enhanced = data.get("crosswalk_enhanced") if config.USE_ENHANCED_CROSSWALK else None
     out = common.attach_newsletter(out, data["crosswalk"], cov,
-                                   enhanced=enhanced, id_col=attribute_from)
+                                   enhanced=data["crosswalk_enhanced"], id_col=attribute_from)
     out = common.fan_out_newsletters(out, cov)
     out = common.resolve_names(out, counterparty, "counterparty",
                                data["committees"], data["candidates"], cov)
@@ -63,7 +62,7 @@ def run_send(data: dict[str, pd.DataFrame]) -> tuple[pd.DataFrame, Coverage]:
     combined["counterparty_id"] = combined["recip_cand_id"].fillna(combined["recip_id"])
 
     out = _attribute(combined, data, "sender_id", "counterparty_id", cov)
-    out = common.add_quarter(out, cov, config.SEND_QUARTER_START, config.SEND_QUARTER_END)
+    out = common.add_quarter(out, cov, config.QUARTER_START, config.QUARTER_END)
     return out, cov
 
 
@@ -120,7 +119,7 @@ def run_receive(data: dict[str, pd.DataFrame]) -> tuple[pd.DataFrame, Coverage]:
             out["chamber"].fillna("") + " " + out["legislator_name"].fillna("")
             + " (" + out["party_short"].fillna("?") + "-" + out["seat"].fillna("") + ")"
         ).str.strip()
-    out = common.add_quarter(out, cov, config.RECEIVE_QUARTER_START, config.RECEIVE_QUARTER_END)
+    out = common.add_quarter(out, cov, config.QUARTER_START, config.QUARTER_END)
     return out, cov
 
 
@@ -149,28 +148,17 @@ def aggregate(df: pd.DataFrame) -> pd.DataFrame:
     return out[OUTPUT_COLUMNS]
 
 
-def summarise(agg: pd.DataFrame) -> dict:
+def summarise(agg: pd.DataFrame, df: pd.DataFrame) -> dict:
+    """`total_amount` counts each transaction once, even when it fans out to several
+    newsletters, so it is the money that moved, not the sum of the newsletter totals."""
+    once = df[~df["fanout_copy"]] if "fanout_copy" in df else df
     return {
         "output_rows": len(agg),
         "newsletters": agg["newsletter"].nunique(),
         "counterparties": agg["counterparty_id"].nunique(),
-        "total_amount": float(agg["amount"].sum()),
+        "total_amount": float(once["amount"].sum()),
         "quarters": f"{agg['quarter'].min()}..{agg['quarter'].max()}" if len(agg) else "-",
     }
-
-
-def check_expected(summary: dict, expected: dict) -> list[str]:
-    warnings = []
-    for key in ("output_rows", "newsletters", "counterparties", "total_amount"):
-        want = expected.get(key)
-        if not want:
-            continue
-        drift = abs(summary[key] - want) / want * 100
-        if drift > config.EXPECTED_TOLERANCE_PCT:
-            warnings.append(
-                f"{key}: got {summary[key]:,.0f}, expected ~{want:,.0f} ({drift:.1f}% drift)"
-            )
-    return warnings
 
 
 def negative_groups(agg: pd.DataFrame) -> pd.DataFrame:

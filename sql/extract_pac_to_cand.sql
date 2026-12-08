@@ -2,7 +2,7 @@
 --
 -- Unlike the OTH file there is no directionality problem here: every TRANSACTION_TP in
 -- this table is a disbursement, so CMTE_ID is always the payer. No 15J memo rows either,
--- so the whole table is extracted (820,784 rows).
+-- so every row in the data window is extracted.
 --
 -- ID semantics differ from the OTH file and from each other by transaction type:
 --   24K, 24Z       OTHER_ID = the candidate's AUTHORIZED COMMITTEE (C...)
@@ -26,3 +26,6 @@ select
     "SUB_ID",
     cycle
 from usa.fec_pac_to_cand_current
+-- TRANSACTION_DT is MMDDYYYY text, so compare it as YYYYMMDD. The window comes from
+-- config.QUARTER_START / QUARTER_END.
+where right("TRANSACTION_DT", 4) || left("TRANSACTION_DT", 4) between '{window_start}' and '{window_end}'

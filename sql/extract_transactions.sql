@@ -23,3 +23,4 @@ select
     cycle
 from usa.fec_pac_to_pac
 where "TRANSACTION_TP" <> '15J'
+  and right("TRANSACTION_DT", 4) || left("TRANSACTION_DT", 4) between '{window_start}' and '{window_end}'

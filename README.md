@@ -3,20 +3,19 @@
 Quarterly aggregates of FEC money attributed to QSA newsletters. Two pipelines, organised
 by **what the number means** rather than which file it came from.
 
-| | `run_send.py` | `run_receive.py` |
+| | send (`pipelines.run_send`) | receive (`pipelines.run_receive`) |
 |---|---|---|
 | Question | trends in money this industry **put out** | trends in money reaching this **policy area** |
 | Newsletter from | the **sender's** catcode | the recipient **candidate's congressional committee seats** |
 | Broken down by | recipient | sender |
 | Sources | `fec_pac_to_cand_current` + `fec_pac_to_pac` | candidate money from both |
-| Output | `out/send_quarterly.csv` | `out/receive_quarterly.csv` |
-| Result | 60,271 rows · 19 newsletters · **$1,003,253,305** | 135,309 rows · 18 newsletters · **$358,467,209** |
+| Result | 61,020 rows · 19 newsletters · **$1,062,815,343** | 162,784 rows · 19 newsletters · **$389,839,069** |
 
 Both cover **2025Q1–2026Q2**.
 
-Receive does **not** use a catcode: candidates don't have one. Verified — **0** of 728,836
-PAS2 rows whose recipient is a committee resolve to a non-blank newsletter; they're all
-`Z*` candidate-committee catcodes. Instead the industry signal is *which congressional
+Receive does **not** use a catcode: candidates don't have one. Verified — of 728,836
+PAS2 rows whose recipient is a committee, only 39 ($96,300, 0.01%) resolve to a non-blank
+newsletter; the rest are `Z*` candidate-committee catcodes. Instead the industry signal is *which congressional
 committees the recipient sits on*, so money to a member of House Agriculture is money
 reaching agricultural policy.
 
@@ -83,9 +82,8 @@ cp .env.example .env    # POSTGRES_USER, POSTGRES_PASSWORD, PGHOST
 ## Run
 
 ```bash
-python run_send.py                       # money sent by each industry
-python run_receive.py                    # money received by each industry
-python run_send.py --refresh             # re-pull from Postgres first
+python run_extract.py                    # coverage ledgers for send and receive
+python run_extract.py --refresh          # re-pull from Postgres first
 python -m pytest tests/                  # 59 stage assertions
 python tools/build_transaction_map.py    # regenerate the transaction type map
 python run_enrich.py --dry-run           # preview the crosswalk enrichment (no API calls)
@@ -113,17 +111,16 @@ backing a cause. Send-pipeline breakdown:
 | communication_cost | support | $1,169,594 |
 
 **Totals are not additive across newsletters — in `send` only.** 38 catcodes map to several
-newsletters (`Social Issues, Healthcare`) and each gets the full amount; set
-`config.MULTI_NEWSLETTER = "split"` to make the grand total additive. **Receive is already
+newsletters (`Social Issues, Healthcare`) and each gets the full amount. The reported send
+`total_amount` counts each transaction once, so it is less than the sum of the newsletter
+totals ($1.16B). **Receive is
 additive** — it splits evenly rather than duplicating.
 
-**The send pipeline's two sources have different spans**, so its window defaults to the
-overlap. `fec_pac_to_pac` is a single cycle (2025Q1+) while PAS2 reaches back to 2023Q1.
-Widening `config.SEND_QUARTER_START` gains eight quarters that contain *candidate money
-only* — and because 2024 was an election year with heavy IE spending, those quarters are
-actually **larger** than the 2025–26 ones, so you cannot separate the cycle effect from the
-coverage effect by eye. The runner prints per-quarter source composition and warns when it
-is not uniform.
+**One data window for everything.** `config.QUARTER_START` / `QUARTER_END` set the
+transaction dates pulled for the extracts and used by both pipelines and the edition tools.
+To build editions for a new quarter, move `QUARTER_END` and run
+`python run_extract.py --refresh`. `fec_pac_to_pac` starts in 2025Q1, so a start before
+that gives send quarters with candidate money only.
 
 ## Deduplication — the part that matters most
 
@@ -141,16 +138,13 @@ Without these, the send total would be roughly **$1.48B too high**.
 
 ## Two joins that fail silently
 
-- **Catcodes must be uppercased on both sides.** 211 committees store lowercase catcodes
-  (`j2400`, `z1200`) that fail the crosswalk join unnormalised.
+- **Catcodes must be uppercased on both sides.** Older extracts had 211 committees with
+  lowercase catcodes (`j2400`, `z1200`) that fail the crosswalk join unnormalised.
 - **`crp_fec_cmte_mapping` fills catcode gaps** that `fec_committees_trim_mapped` leaves
   null (9,779 committees), but is *not* authoritative — the two disagree on a large
   minority of shared committees, so `catcode_source` records which was used.
 
 ## Verification
-
-`config.SEND_EXPECTED` / `RECEIVE_EXPECTED` pin every headline number; both runners exit
-non-zero on >2% drift.
 
 **Direction verified against FEC's own records**, matched by `SUB_ID` — the check that
 catches a reversed sender/recipient, which otherwise looks plausible in aggregate:
@@ -211,7 +205,7 @@ The enriched crosswalk is uploaded to its own table and read back as an extract:
 ```bash
 python tools/upload_enhanced_crosswalk.py --dry-run   # validate the CSV, write nothing
 python tools/upload_enhanced_crosswalk.py             # -> usa.crp_l_crosswalk_enhanced
-python run_send.py                                    # picks it up via the new extract
+python run_extract.py --refresh                       # picks it up via the new extract
 ```
 
 `usa.crp_l_crosswalk` is never written to. The new table holds both row kinds and a CHECK
@@ -224,9 +218,8 @@ purely additive — it can give a newsletter to money that had none, never move 
 placed. `newsletter_source` (`crp` / `llm_inferred`) records which pass produced each row, and
 the coverage ledger reports what the second pass matched.
 
-Two switches in `config.py`: `USE_ENHANCED_CROSSWALK` (`True`) turns the second pass off for a
-directly comparable run, and `MIN_CROSSWALK_CONFIDENCE` (`"medium"`, i.e. everything except
-`low`) sets the floor. Receive is unaffected — it attributes by congressional committee seat
+The send pipeline always uses the enhanced crosswalk. `MIN_CROSSWALK_CONFIDENCE` in
+`config.py` (`"medium"`, i.e. everything except `low`) sets the floor. Receive is unaffected — it attributes by congressional committee seat
 and reads no crosswalk at all.
 
 Measured effect on the send pipeline, whole window:
@@ -249,18 +242,15 @@ attribution as fact.
 
 Each is a one-line config change:
 
-1. **`MULTI_NEWSLETTER`** (`"duplicate"`) — pending verification of `crp_l_crosswalk.csv`.
-2. **`DROP_SELF_TRANSFERS`** (`False`) — 55 rows / $2,540,274 where a committee names itself
+1. **`DROP_SELF_TRANSFERS`** (`False`) — 55 rows / $2,540,274 where a committee names itself
    as the other party. Real dollars, but not a transfer between *distinct* parties.
-3. **`INCLUDE_FLOW_TYPES`** (`None` = all) — set to `{"direct_contribution"}` to report
+2. **`INCLUDE_FLOW_TYPES`** (`None` = all) — set to `{"direct_contribution"}` to report
    donations only.
-4. **`SEND_QUARTER_START`** (`"2025Q1"`) — widen to `"2023Q1"` only with the composition
-   caveat above firmly in mind.
-5. **Social Issues leads both pipelines** — driven by catcode `J1000` (General Ideological)
+3. **Social Issues leads both pipelines** — driven by catcode `J1000` (General Ideological)
    and the `LB100` building-trades mapping. A crosswalk question, not a pipeline one. Its
    dominance is far less extreme in send ($363M of $1.0B). It does not affect receive,
    which now attributes from congressional committee seats rather than catcodes.
-6. **Negatives are netted in** — driven by WinRed (`C00694323`), which alone files 94.6% of
+4. **Negatives are netted in** — driven by WinRed (`C00694323`), which alone files 94.6% of
    the negative rows in PAS2 as conduit earmark reversals. 90.9% pair with a positive
    between the same committee and candidate; net effect -0.78%.
 

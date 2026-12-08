@@ -201,8 +201,9 @@ def build(channel, period):
     # No ranked seat means every committee they sit on was judged outside this channel,
     # so they are not a story about it -- they stay in the channel total and in Section D.
     per = per[per["importance"].fillna(0) > 0]
-    per["score"] = per["amount"] * per["importance"]
-    top = per.nlargest(5, "score").set_index("attributed_label")
+    # Ordered by importance (combined rank on committees), ties break on money.
+    top = per.sort_values(["importance", "amount"], ascending=False).head(5) \
+             .set_index("attributed_label")
     F["recv_weighted"] = len(per)
     memb_rows, seats_seen = [], []
     for m, row in top.iterrows():
@@ -240,7 +241,7 @@ def build(channel, period):
     cov = common.Coverage()
     t = sources.dedupe(pd.concat([sources.from_oth(data["oth"], cov),
                                   sources.from_pas2(data["pas2"], cov)], ignore_index=True), cov)
-    t = common.add_quarter(t, cov, config.SEND_QUARTER_START, config.SEND_QUARTER_END)
+    t = common.add_quarter(t, cov, config.QUARTER_START, config.QUARTER_END)
     t["cand"] = t["recip_cand_id"].fillna(t["recip_id"])
     tq = t[period_mask(t, period)]
     race_rows, members = [], set(r["cand_id"])
@@ -438,13 +439,13 @@ policy area rather than to a personality. Section D widens the frame to the cand
 those same seats.</p></div></div>
 
 <h1>Section A: Who Is Funding the Most Important Members?</h1>
-<p>We rank the {F['recv_weighted']} members on {CH.lower()} seats by money spent <em>supporting</em> 
-them in {QL} <strong>weighted by how much each member matters to this channel</strong> &mdash; how many
-of its committees they sit on, how central those committees are, and how senior they are on each. A member
-on committees that influence policy more in {CH.lower()} outranks one holding a peripheral seat with more
-backing.</p>
+<p>We rank the {F['recv_weighted']} members on {CH.lower()} seats <strong>by how much each one matters
+to this channel</strong> &mdash; how many of its committees they sit on, how central those committees
+are, and how senior they are on each &mdash; and then show what each collected in {QL} and who gave it.
+Money does not enter the ranking, so a member near the top with little behind them is as much a finding
+as one with a great deal.</p>
 
-{figure(f"Members ranked by backing weighted by committee standing, {QL}", routes(
+{figure(f"The members who matter most to {CH.lower()} policy, and what they collected in {QL}", routes(
   ["Member", "Backed by", "Principal backer", "What this is"], F["recv_top"]))}
 
 <p>These are the same members set against the people contesting their seats, so the incumbent and the
@@ -539,17 +540,19 @@ committee's channels, so channel totals add up without double-counting.</p>
 <em>against</em> a member reaches that member's seat but is not money backing them, and a campaign
 repaying a loan to its own candidate is not industry money at all. Section A ranks on supporting
 money only.</p>
-<p><strong>Committee weighting.</strong> Section A multiplies a member&rsquo;s supporting money by how
-much they matter to this channel. Every committee of ours they sit on contributes a share, and that
+<p><strong>Committee weighting.</strong> Section A orders members by how much they matter to this
+channel, and by nothing else &mdash; supporting money is reported beside each name but does not affect
+the order. Every committee of ours they sit on contributes a share, and that
 share is itself two things multiplied: how central the committee is to us &mdash; 1.0 for our
 first-ranked one, falling in equal steps to the last &mdash; times how senior the member is on it,
 scaled against that committee&rsquo;s own roster so rank 5 of 36 counts as senior and rank 5 of 6 does
 not. Chairs and ranking members both sit at the top of their side. The shares are then ADDED, so
 sitting on four of our committees counts for more than sitting on one, and seat count, committee
-standing and personal seniority all move one figure with no separate dial for any of them. A member holding none of
-our committees scores zero and is left out of Section A entirely; their money still counts in the
-channel total and they still appear in Section D. The ranking itself is hand-reviewed, not
-derived from dollars, so this cannot become a circular measure of who already gives the most.</p>
+standing and personal seniority all move one figure with no separate dial for any of them. A member
+holding none of our committees scores zero and is left out of Section A entirely; their money still
+counts in the channel total and they still appear in Section D. Where two members tie on that figure,
+the larger sum breaks it. The committee ranking behind all of this is hand-reviewed rather than derived
+from dollars, so the order cannot collapse into a measure of who already gives the most.</p>
 <p><strong>Coverage.</strong> In {QL}, {ALL} in candidate contributions was disclosed in total; this
 edition selects the part reaching sitting members of the committees {CH} covers, and Section D sets
 the challenger money for those same seats alongside it.</p>

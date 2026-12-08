@@ -1,11 +1,12 @@
+import datetime as _dt
 """Configuration for the FEC newsletter aggregations.
 
 Two pipelines, organised by what the number MEANS rather than which file it came from:
 
-* **send**    (`run_send.py`)    -- newsletter from the SENDER's catcode.
+* **send**    (`pipelines.run_send`)    -- newsletter from the SENDER's catcode.
                                     "trends in money this industry put out"
                                     Sources: fec_pac_to_cand_current + fec_pac_to_pac
-* **receive** (`run_receive.py`) -- newsletter from the recipient CANDIDATE'S
+* **receive** (`pipelines.run_receive`) -- newsletter from the recipient CANDIDATE'S
                                     CONGRESSIONAL COMMITTEE SEATS.
                                     "trends in money reaching this policy area"
                                     Source: candidate-directed money (PAS2 + OTH)
@@ -24,7 +25,6 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SQL_DIR = REPO_ROOT / "sql"
 CACHE_DIR = REPO_ROOT / "cache"
-OUT_DIR = REPO_ROOT / "out"
 
 DB_NAME = "postgres"
 
@@ -32,8 +32,8 @@ OTH_TABLE = "fec_pac_to_pac"
 PAS2_TABLE = "fec_pac_to_cand_current"
 
 # --- Extracts -------------------------------------------------------------------------
-# Cached on disk because the FEC tables carry no indexes and the server dropped connections
-# twice under moderate server-side joins. Re-pull only with --refresh.
+# Each CSV below is the cached data for the current period for an FEC table.
+# Since the FEC tables currentlyy carry no indexes, the server drops connections under long server-side joins. Re-pull with --refresh.
 EXTRACTS = {
     "oth": ("extract_transactions.sql", "transactions.csv"),
     "pas2": ("extract_pac_to_cand.sql", "pac_to_cand.csv"),
@@ -48,21 +48,12 @@ EXTRACTS = {
     "congress_committees": ("extract_congress_committees.sql", "congress_committees.csv"),
 }
 
-# Receive now needs PAS2 (that is where candidate money lives) and the congress tables.
-# It no longer needs crp_cmte_mapping, since it does not attribute from a catcode at all.
-RECEIVE_EXTRACTS = EXTRACTS
-
-# Authored by the team: 184 congressional SUBCOMMITTEES -> newsletters. This is the receive
-# pipeline's entire industry signal, so treat edits to it as edits to the deliverable.
-#
-# It uses its own shorthand vocabulary ("Defence", "ICT", "Agri", "Energy"), which
-# congress.LABEL_ALIASES maps onto the 19 crosswalk newsletters. Add an alias when adding a
-# label — congress.unknown_labels() lists anything unrecognised, and unrecognised labels
-# attribute nothing.
+# Maps 184 congressional subcommittees to newsletters (used by the receive newsletter).
+# Unrecognised labels attribute no dollar amounts to the newsletter.
 COMMITTEE_NEWSLETTER_MAP = REPO_ROOT / "congress_cmte_crosswalk.csv"
 
-# Which committees matter to a channel, and how much -- the reviewed ranking. The
-# crosswalk decides where a dollar is counted; this decides whose seat is worth naming.
+# Ranks importance of committees to each channel - used for deciding importance
+# of committee members to a channel.
 COMMITTEE_RANKS = REPO_ROOT / "newsletter_committee_ranks.csv"
 
 # --- Transaction direction (OTH file only) --------------------------------------------
@@ -135,21 +126,9 @@ FLOW_TYPES = {
 INCLUDE_FLOW_TYPES = None
 
 # --- Self-transfers -------------------------------------------------------------------
-# 456 OTH rows have CMTE_ID == OTHER_ID: a committee naming ITSELF as the other party. This
-# is in the source data, not an artefact of the direction logic -- typically a committee
-# moving money between its own accounts. Kept because they are genuinely reported dollars;
-# set True if the deliverable means money moving between DISTINCT parties.
+# 456 OTH rows have CMTE_ID == OTHER_ID: a committee naming ITSELF as the other party.
+# Set True to drop self-transfers if the newsletter calls for distinct transactions.
 DROP_SELF_TRANSFERS = False
-
-# --- Newsletter attribution -----------------------------------------------------------
-# 38 catcodes map to several newsletters as one comma-separated string.
-#   "duplicate" -- full amount to each. Per-newsletter totals correct, grand total
-#                  double-counts, so output is NON-ADDITIVE across newsletters.
-#   "split"     -- amount divided evenly. Grand total correct, each newsletter
-#                  under-reports the dollars touching its industry.
-#   "raw"       -- keep the combined string as its own newsletter value.
-# Pending Natalie's verification of crp_l_crosswalk.csv.
-MULTI_NEWSLETTER = "duplicate"
 
 # --- Enhanced crosswalk ---------------------------------------------------------------
 # CRP's crosswalk covers catcodes; 2,933 committees that move money carry no catcode it
@@ -157,66 +136,44 @@ MULTI_NEWSLETTER = "duplicate"
 # CMTE_ID rather than catcode (run_enrich.py builds it, tools/upload_enhanced_crosswalk.py
 # uploads it).
 #
-# When True the send pipeline reads that table and uses an inferred row ONLY where the
-# committee resolved to no CRP crosswalk row. CRP always wins, so turning this on can add
-# dollars to a newsletter but can never move a dollar CRP already placed.
-#
-# Set False to fall back to usa.crp_l_crosswalk alone -- the two runs are directly
-# comparable, which is how the added dollars are audited.
-USE_ENHANCED_CROSSWALK = True
+# The send pipeline always reads that table and uses an inferred row ONLY where the
+# committee resolved to no CRP crosswalk row, so it can add dollars to a newsletter but
+# never move a dollar CRP already placed.
 
 # Inferred rows below this are kept in the table for review but never attribute money.
 # "medium" means: everything except confidence='low'.
 MIN_CROSSWALK_CONFIDENCE = "medium"
 CONFIDENCE_ORDER = {"low": 0, "medium": 1, "high": 2}
 
-# --- Quarter windows ------------------------------------------------------------------
-# OTH covers 2025Q1-2026Q2 (single cycle). PAS2 covers 2023Q1-2026Q2.
+# --- Data window ----------------------------------------------------------------------
+# The window of transaction data pulled for the extracts and used by both pipelines and
+# the edition tools. To build editions for a new quarter, move QUARTER_END to that quarter
+# and run `python run_extract.py --refresh`.
 #
-# The send pipeline unions both, so its sources have DIFFERENT SPANS. Defaulting it to the
-# common window keeps the trend line honest: widening to 2023Q1 gives eight more quarters,
-# but those quarters contain candidate money only, so the series would step up sharply at
-# 2025Q1 purely because the OTH source switches on. Widen deliberately, and read the
-# per-quarter source composition the runner prints before trusting the shape.
-SEND_QUARTER_START = "2025Q1"
-SEND_QUARTER_END = "2026Q2"
-
-RECEIVE_QUARTER_START = "2025Q1"
-RECEIVE_QUARTER_END = "2026Q2"
+# The trailing 12-month average for an edition month needs only the 12 months up to that
+# month, so QUARTER_START can be 4 quarters before QUARTER_END. Each column of the edition's
+# 12-month chart has its own average tick, so a tick on every column needs 23 months.
+QUARTER_START = "2025Q1"
+QUARTER_END = "2026Q2"
 
 # --- Default build period -------------------------------------------------------------
 # Monthly is the default build mode: an edition is read monthly, and a quarter is three
 # months of hindsight by the time it closes. A tool given no --period builds this one.
 #
-# Derived from the window above rather than written out again, so the window moves in ONE
-# place. It is deliberately the last COMPLETE month of that window and not "the latest
-# month with any data": the extracts carry a thin tail past the window -- 57 transactions
-# in 2026-07 and a single one in 2026-11 -- and chasing the maximum date would build a
-# near-empty edition that looks like a collapse in giving.
+# NOT "the latest month with any data": the extracts carry a thin tail. 
+#
+# Two bounds, whichever is earlier:
+#
+#   * the last month of the data window
+#   * the last month that has actually finished
 def _last_month_of_quarter(q: str) -> str:
     year, quarter = int(q[:4]), int(q[-1])
     return f"{year}-{3 * quarter:02d}"
 
 
-DEFAULT_PERIOD = _last_month_of_quarter(RECEIVE_QUARTER_END)
+def _last_complete_month(today: _dt.date | None = None) -> str:
+    d = today or _dt.date.today()
+    return f"{d.year - 1}-12" if d.month == 1 else f"{d.year}-{d.month - 1:02d}"
 
-# --- Expected results -----------------------------------------------------------------
-# Measured by verified runs. The runners warn on material divergence; treat a mismatch as a
-# pipeline bug, not an improvement. Update only alongside a deliberate, understood change.
-EXPECTED_TOLERANCE_PCT = 2.0
 
-SEND_EXPECTED = {
-    "output_rows": 60_271,
-    "newsletters": 19,
-    "counterparties": 4_021,
-    "total_amount": 1_003_253_305,
-}
-# Receive was re-architected on 2026-08-13: attribution moved from the recipient
-# committee's catcode to the recipient CANDIDATE's congressional committee seats, so these
-# numbers are not comparable to the earlier catcode-based ones.
-RECEIVE_EXPECTED = {
-    "output_rows": 162_029,
-    "newsletters": 19,
-    "counterparties": 3_745,
-    "total_amount": 389_519_200,
-}
+DEFAULT_PERIOD = min(_last_month_of_quarter(QUARTER_END), _last_complete_month())

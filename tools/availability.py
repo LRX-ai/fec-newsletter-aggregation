@@ -19,8 +19,8 @@ Two numbers per quarter, and they answer different questions:
   against the money that reaches an output, and names where the rest goes. It is
   computed BEFORE multi-newsletter fan-out, so it never double-counts.
 
-  THE CATEGORY ROWS are post-fan-out, matching out/*.csv. Under
-  MULTI_NEWSLETTER="duplicate" the send column therefore sums to MORE than the
+  THE CATEGORY ROWS are post-fan-out, matching out/*.csv. Each newsletter of
+  a multi-newsletter catcode gets the full amount, so the send column sums to MORE than the
   funnel's attributed figure -- a catcode covering three newsletters contributes
   its full amount to each. That is expected, not a discrepancy.
 
@@ -177,7 +177,7 @@ def main() -> int:
 
     paths = {n: config.CACHE_DIR / c for n, (_, c) in config.EXTRACTS.items()}
     if [n for n, p in paths.items() if not p.exists()]:
-        print("missing cached extracts; run `python run_send.py` first", file=sys.stderr)
+        print("missing cached extracts; run `python run_extract.py` first", file=sys.stderr)
         return 1
     data = extract.load(paths)
 

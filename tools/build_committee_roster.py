@@ -82,7 +82,7 @@ def main() -> int:
     cov = common.Coverage()
     txns = sources.dedupe(pd.concat([sources.from_oth(data["oth"], cov),
                                      sources.from_pas2(data["pas2"], cov)], ignore_index=True), cov)
-    txns = common.add_quarter(txns, cov, config.SEND_QUARTER_START, config.SEND_QUARTER_END)
+    txns = common.add_quarter(txns, cov, config.QUARTER_START, config.QUARTER_END)
     txns["cand"] = txns["recip_cand_id"].fillna(txns["recip_id"])
     q = txns[period_mask(txns, args.period)
              & (txns["support_oppose"] == "support")

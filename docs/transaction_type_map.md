@@ -8,7 +8,7 @@ The **send** pipeline attributes a newsletter from the sender's catcode. The **r
 
 **"Used by: send + receive" does not mean the money moves both ways.** It means both pipelines consume that transaction type, attributing the same row from opposite ends. A `24E` independent expenditure backing a member of House Agriculture counts as **the paying PAC's industry sent it** in one output and **Agri-Food policy received it** in the other — same dollar, two questions.
 
-Do not union `send_quarterly.csv` and `receive_quarterly.csv`: they are two answers about the same money, not two halves of one total.
+Do not add the send and receive results together: they are two answers about the same money, not two halves of one total.
 
 Committee-to-committee codes are **send only** — receive needs a candidate, and those rows have none on either end. Candidate-directed codes feed both.
 

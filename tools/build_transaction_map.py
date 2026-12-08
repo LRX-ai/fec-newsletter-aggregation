@@ -106,7 +106,7 @@ def render(df: pd.DataFrame) -> str:
         "Agriculture counts as **the paying PAC's industry sent it** in one output and "
         "**Agri-Food policy received it** in the other — same dollar, two questions.",
         "",
-        "Do not union `send_quarterly.csv` and `receive_quarterly.csv`: they are two "
+        "Do not add the send and receive results together: they are two "
         "answers about the same money, not two halves of one total.",
         "",
         "Committee-to-committee codes are **send only** — receive needs a candidate, and "

@@ -56,9 +56,9 @@ class Coverage:
 def norm_catcode(s: pd.Series) -> pd.Series:
     """Uppercase and trim.
 
-    211 committees store lowercase catcodes ('j2400', 'z1200', ...) that silently fail the
-    crosswalk join but match perfectly once uppercased. Applied to BOTH sides of every
-    catcode join.
+    Older extracts had 211 committees with lowercase catcodes ('j2400', 'z1200', ...) that
+    silently fail the crosswalk join. The 2026-11-10 extract has none, but this stays as a
+    guard. Applied to BOTH sides of every catcode join.
     """
     return s.fillna("").str.strip().str.upper()
 
@@ -174,29 +174,21 @@ def attach_newsletter(
 
 
 def fan_out_newsletters(df: pd.DataFrame, cov: Coverage) -> pd.DataFrame:
-    """Expand comma-separated multi-newsletter catcodes per config.MULTI_NEWSLETTER."""
-    mode = config.MULTI_NEWSLETTER
-    if mode == "raw":
-        cov.record("newsletter fan-out", df, "mode=raw (no expansion)")
-        return df
+    """Give each newsletter of a multi-newsletter catcode the full amount.
 
-    out = df.copy()
+    The sum across newsletters is therefore larger than the money that moved.
+    """
+    out = df.reset_index(drop=True)
     out["_parts"] = out["newsletter"].str.split(",")
-    out["_n"] = out["_parts"].str.len()
-    if mode == "split":
-        out["amount"] = out["amount"] / out["_n"]
-    elif mode != "duplicate":
-        raise ValueError(f"Unknown MULTI_NEWSLETTER mode: {mode!r}")
-
-    multi = int((out["_n"] > 1).sum())
+    multi = int((out["_parts"].str.len() > 1).sum())
     out = out.explode("_parts")
+    # Marks the 2nd+ newsletter of a transaction, so a total can count each dollar once.
+    out["fanout_copy"] = out.index.duplicated()
     out["newsletter"] = out["_parts"].str.strip()
-    out = out.drop(columns=["_parts", "_n"])
+    out = out.drop(columns=["_parts"])
 
-    note = f"mode={mode}, {multi} multi-newsletter rows expanded"
-    if mode == "duplicate":
-        note += " -- TOTALS ARE NON-ADDITIVE ACROSS NEWSLETTERS"
-    cov.record("newsletter fan-out", out, note)
+    cov.record("newsletter fan-out", out,
+               f"{multi} multi-newsletter rows expanded -- TOTALS ARE NON-ADDITIVE ACROSS NEWSLETTERS")
     return out
 
 
